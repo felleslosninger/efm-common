@@ -16,7 +16,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
@@ -36,15 +39,22 @@ class TokenEndpointStub implements AutoCloseable {
     private volatile String responseBody = TOKEN_RESPONSE;
     private volatile Duration responseDelay = Duration.ZERO;
     private volatile Duration bodyStall = Duration.ZERO;
+    private volatile int delayedRequests = Integer.MAX_VALUE;
+    private final AtomicInteger requestCount = new AtomicInteger();
     // Slepper ventande svar når stubben blir lukka, så server.stop() ikkje må vente ut forseinkinga.
     private final CountDownLatch closed = new CountDownLatch(1);
+    // Fleire trådar, så eit nytt forsøk blir handsama medan eit tidlegare framleis heng.
+    private final ExecutorService executor = Executors.newCachedThreadPool();
 
     TokenEndpointStub() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.setExecutor(executor);
         server.createContext("/token", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             requests.add(new ReceivedRequest(exchange.getRequestHeaders().getFirst("Content-Type"), parseForm(body)));
-            await(responseDelay);
+            if (requestCount.incrementAndGet() <= delayedRequests) {
+                await(responseDelay);
+            }
             byte[] response = responseBody.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(status, response.length);
@@ -73,6 +83,16 @@ class TokenEndpointStub implements AutoCloseable {
      * Ventar så lenge før endepunktet svarar, for å simulere eit token-endepunkt som heng.
      */
     TokenEndpointStub respondAfter(Duration delay) {
+        this.responseDelay = delay;
+        return this;
+    }
+
+    /**
+     * Som {@link #respondAfter(Duration)}, men berre for dei {@code count} første førespurnadene. Dei neste blir
+     * svara på med ein gong.
+     */
+    TokenEndpointStub respondAfterForFirst(int count, Duration delay) {
+        this.delayedRequests = count;
         this.responseDelay = delay;
         return this;
     }
@@ -122,5 +142,6 @@ class TokenEndpointStub implements AutoCloseable {
     public void close() {
         closed.countDown();
         server.stop(0);
+        executor.shutdownNow();
     }
 }

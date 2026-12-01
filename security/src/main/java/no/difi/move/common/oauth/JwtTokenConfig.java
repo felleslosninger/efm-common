@@ -51,7 +51,8 @@ public class JwtTokenConfig {
     private JwkProperties jwk;
 
     /**
-     * Maks tid på å opne tilkopling til token-endepunktet i {@link JwtTokenClient#fetchToken()}.
+     * Maks tid på å opne tilkopling til token-endepunktet i {@link JwtTokenClient#fetchToken()} og
+     * {@link JwtTokenClient#fetchTokenMono()}.
      * {@code null} gir {@link #DEFAULT_CONNECT_TIMEOUT}. Må vere minst 1 ms.
      * Skriv eining i properties (t.d. {@code 5s}); eit tal utan eining blir tolka som millisekund.
      */
@@ -59,7 +60,10 @@ public class JwtTokenConfig {
 
     /**
      * Maks samla tid for eitt kall i {@link JwtTokenClient#fetchToken()}, frå førespurnaden blir send til heile
-     * svaret er lese (tilkopling medrekna). {@code null} gir {@link #DEFAULT_READ_TIMEOUT}. Må vere minst 1 ms.
+     * svaret er lese (tilkopling medrekna), og for kvart forsøk i {@link JwtTokenClient#fetchTokenMono()}, frå forsøket
+     * startar til heile svaret er lese. For {@code fetchTokenMono()} bør verdien difor vere større enn
+     * {@link #connectTimeout}; elles går forsøket ut på {@code readTimeout} før tilkoplinga gir opp.
+     * {@code null} gir {@link #DEFAULT_READ_TIMEOUT}. Må vere minst 1 ms.
      * Skriv eining i properties (t.d. {@code 10s}); eit tal utan eining blir tolka som millisekund.
      */
     private Duration readTimeout = DEFAULT_READ_TIMEOUT;

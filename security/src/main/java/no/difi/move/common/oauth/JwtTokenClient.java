@@ -30,14 +30,16 @@ import java.util.*;
  * {@link #fetchToken()} og {@link #generateJWT()} krev ikkje webflux på classpath.
  * {@link #fetchTokenMono()} krev at appen sjølv har {@code spring-boot-starter-webflux} som avhengigheit.
  * <p>
- * {@link #fetchToken()} har tidsavbrot for tilkopling og svar ({@link JwtTokenConfig#getConnectTimeout()} og
- * {@link JwtTokenConfig#getReadTimeout()}), slik at eit token-endepunkt som heng ikkje held tråden til kallaren
- * utan grense. Ved tidsavbrot og andre I/O-feil kastar han {@link ResourceAccessException}.
- * Tidsavbrota blir lesne frå konfigurasjonen når klienten blir laga; seinare endringar i {@link JwtTokenConfig}
- * har ingen verknad.
+ * {@link #fetchToken()} og {@link #fetchTokenMono()} har tidsavbrot for tilkopling og svar
+ * ({@link JwtTokenConfig#getConnectTimeout()} og {@link JwtTokenConfig#getReadTimeout()}), slik at eit token-endepunkt
+ * som heng ikkje held kallaren utan grense. Ved tidsavbrot og andre I/O-feil kastar {@link #fetchToken()}
+ * {@link ResourceAccessException}. I {@link #fetchTokenMono()} feilar forsøket, og det blir prøvd på nytt som ved
+ * andre feil. Tidsavbrota blir lesne frå konfigurasjonen når klienten blir laga; seinare endringar i
+ * {@link JwtTokenConfig} har ingen verknad.
  * <p>
- * Kvar klient har sin eigen {@link HttpClient} med eigne trådar, så klienten er meint å leve lenge (t.d. éin per
- * token-endepunkt), ikkje lagast per kall.
+ * Kvar klient har sin eigen {@link HttpClient} med eigne trådar (og ein til når {@link #fetchTokenMono()} blir
+ * brukt utan Reactor Netty på classpath; med Reactor Netty blir dei delte Reactor Netty-ressursane brukte), så klienten
+ * er meint å leve lenge (t.d. éin per token-endepunkt), ikkje lagast per kall.
  */
 @Slf4j
 @SuppressWarnings("unused")
@@ -47,6 +49,8 @@ public class JwtTokenClient {
     public static final ZoneId DEFAULT_ZONE_ID = DEFAULT_TIME_ZONE.toZoneId();
 
     private final JwtTokenConfig config;
+    private final Duration connectTimeout;
+    private final Duration readTimeout;
     private final RestClient restClient;
     private final JWSHeader jwsHeader;
     private final RSASSASigner signer;
@@ -56,8 +60,10 @@ public class JwtTokenClient {
 
     public JwtTokenClient(JwtTokenConfig config) {
         this.config = config;
+        this.connectTimeout = connectTimeout(config);
+        this.readTimeout = readTimeout(config);
         this.restClient = RestClient.builder()
-            .requestFactory(createRequestFactory(config))
+            .requestFactory(createRequestFactory(connectTimeout, readTimeout))
             .defaultStatusHandler(new OidcErrorHandler())
             .build();
 
@@ -70,13 +76,13 @@ public class JwtTokenClient {
      * svartidsavbrot som standard). JDK-klienten treng inga ekstra avhengigheit, prøver ikkje POST på nytt av seg
      * sjølv, og er låst til HTTP/1.1 så han ikkje prøver h2c-oppgradering over http.
      */
-    private static JdkClientHttpRequestFactory createRequestFactory(JwtTokenConfig config) {
+    private static JdkClientHttpRequestFactory createRequestFactory(Duration connectTimeout, Duration readTimeout) {
         HttpClient httpClient = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
-            .connectTimeout(connectTimeout(config))
+            .connectTimeout(connectTimeout)
             .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(readTimeout(config));
+        requestFactory.setReadTimeout(readTimeout);
         return requestFactory;
     }
 
@@ -125,7 +131,7 @@ public class JwtTokenClient {
             synchronized (this) {
                 fetcher = reactiveFetcher;
                 if (fetcher == null) {
-                    fetcher = new ReactiveJwtTokenFetcher(config.getTokenUri());
+                    fetcher = new ReactiveJwtTokenFetcher(config.getTokenUri(), connectTimeout, readTimeout);
                     reactiveFetcher = fetcher;
                 }
             }
