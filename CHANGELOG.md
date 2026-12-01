@@ -15,7 +15,18 @@
     (Apache HttpClient, Jetty eller Reactor Netty). JDK-klienten følgjer JVM-ens standard proxy- og TLS-oppsett
     (`https.proxyHost`, `http.nonProxyHosts`, `javax.net.ssl.trustStore`), så appar som set desse kan få token-kallet gjennom ein proxy dei ikkje gjekk gjennom før.
   - Kvar `JwtTokenClient` har sin eigen `HttpClient` med eigne trådar, så lag klienten éin gong og gjenbruk han.
-  - `fetchTokenMono()` er uendra og har framleis ikkje tidsavbrot.
+- MOVE-5499: `JwtTokenClient.fetchTokenMono()` har no dei same tidsavbrota som `fetchToken()` (`connectTimeout` og `readTimeout`
+  i `JwtTokenConfig`, med same standardverdiar og validering). Før kunne eit token-endepunkt som tok imot tilkoplinga men aldri svara,
+  gjere at første forsøket aldri fullførte, så retry aldri slo inn.
+  - `readTimeout` gjeld kvart forsøk, frå forsøket startar (signering, DNS og tilkopling medrekna) til heile svaret er lese.
+    Eit forsøk som går ut på tid, feilar med `TimeoutException` og blir prøvd på nytt som ved andre feil.
+  - Retry er elles uendra (uendeleg mange forsøk, òg ved 4xx). `block()` utan grense mot eit endepunkt som aldri svarar,
+    returnerer difor framleis ikkje, men kallet prøver no på nytt i staden for å hengje på første forsøket.
+  - Med Reactor Netty på classpath (standard med `spring-boot-starter-webflux`) blir Reactor Netty framleis brukt med same oppsett
+    som før (gzip og proxy frå system properties), no med `connectTimeout` i staden for Netty sin standard på 30 s.
+    Utan Reactor Netty brukar `fetchTokenMono()` JDK sin `HttpClient` (HTTP/1.1) som `fetchToken()`,
+    i staden for den HTTP-klienten `WebClient` fann (t.d. Jetty). Då loggar Reactor ein ERROR «Operator called default onErrorDropped»
+    når eit forsøk går ut på tid; den kan ignorerast.
 - MOVE-5430: `MarkerFactory.senderMarker` hashar no fødselsnummer (SHA-256) slik `receiverMarker` alt gjorde.
   Loggfeltet `sender_org_number` inneheld difor ein hash, ikkje fødselsnummeret, når avsendar er ein person.
   Søk i sentral logg på avsendar som er person må gjerast på hashen. Orgnummer står framleis i klårtekst.
