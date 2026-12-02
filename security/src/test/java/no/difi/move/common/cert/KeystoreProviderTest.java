@@ -8,7 +8,7 @@ import org.springframework.core.io.Resource;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.Paths;
+import java.nio.file.Path;
 import java.security.KeyStore;
 import java.util.Base64;
 
@@ -59,7 +59,7 @@ class KeystoreProviderTest {
         properties.setAlias(ALIAS);
         properties.setPassword(PASSWORD);
         // Read the content of the file as a string
-        String fileContent = String.join("\n", Files.readAllLines(Paths.get("src/test/java/no/difi/move/common/cert/resources/encoded-987464291")));
+        String fileContent = String.join("\n", Files.readAllLines(Path.of("src/test/java/no/difi/move/common/cert/resources/encoded-987464291")));
         // Create a ByteArrayResource using the decoded file content without prefix.
         fileContent = fileContent.substring("Base64:".length());
         Resource byteArrayResource = new ByteArrayResource(Base64.getDecoder().decode(fileContent));
