@@ -88,7 +88,7 @@ public class AsicParser {
                         .resource(p.getResource())
                         .mimeType(fileMap.get(p.getFilename()).getMimetype())
                         .build())
-                .collect(Collectors.toList());
+                .toList();
         }
     }
 
