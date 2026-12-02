@@ -88,7 +88,7 @@ public class JWTDecoder {
             throw new BadJWSException("Could not parse signed string", e);
         }
 
-        byte[] decode = jwsObject.getHeader().getX509CertChain().get(0).decode();
+        byte[] decode = jwsObject.getHeader().getX509CertChain().getFirst().decode();
         Certificate certificate;
         try {
             certificate = certificateFactory.generateCertificate(new ByteArrayInputStream(decode));
