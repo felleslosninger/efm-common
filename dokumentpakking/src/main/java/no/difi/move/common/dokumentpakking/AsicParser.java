@@ -2,7 +2,6 @@ package no.difi.move.common.dokumentpakking;
 
 import lombok.Getter;
 import lombok.SneakyThrows;
-import lombok.Value;
 import no.difi.asic.AsicReader;
 import no.difi.asic.AsicReaderFactory;
 import no.difi.commons.asic.jaxb.asic.AsicFile;
@@ -84,17 +83,14 @@ public class AsicParser {
             Map<String, AsicFile> fileMap = asicManifest.getFile().stream().collect(Collectors.toMap(AsicFile::getName, Function.identity()));
             documents = internalDocuments.stream().map(p ->
                     Document.builder()
-                        .filename(p.getFilename())
-                        .resource(p.getResource())
-                        .mimeType(fileMap.get(p.getFilename()).getMimetype())
+                        .filename(p.filename())
+                        .resource(p.resource())
+                        .mimeType(fileMap.get(p.filename()).getMimetype())
                         .build())
-                .collect(Collectors.toList());
+                .toList();
         }
     }
 
-    @Value
-    private static class InternalDocument {
-        String filename;
-        Resource resource;
+    private record InternalDocument(String filename, Resource resource) {
     }
 }
