@@ -69,7 +69,6 @@ public class Scope {
     protected String identifier;
 
     @XmlElement(name = "ScopeInformation")
-    @Valid
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     protected Set<@Valid CorrelationInformation> scopeInformation;
 

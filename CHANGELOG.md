@@ -3,6 +3,10 @@
 ## Neste versjon
 
 ### Feilrettingar
+- MOVE-5590: SBDH-modellen (`domain`) har no `@Valid` berre på typeargumentet (t.d. `Set<@Valid Partner>`), ikkje på
+  sjølve `Set`-en. Hibernate Validator loggar difor ikkje lenger åtvaringa HV000271 for `sender`, `receiver`,
+  `scope`, `scopeInformation`, `manifestItem` og `contactInformation`. `@ConvertGroup` for `sender` og `receiver` er
+  flytta same stad, så valideringa er uendra.
 - MOVE-5323: `JwtTokenClient.fetchToken()` har no tidsavbrot mot token-endepunktet, slik at eit endepunkt som heng
   ikkje held tråden til kallaren utan grense. Standard er 5 s for tilkopling og 10 s for heile kallet.
   - Kan setjast med `connectTimeout` og `readTimeout` (`Duration`) i `JwtTokenConfig`. `null` gir standardverdiane.
