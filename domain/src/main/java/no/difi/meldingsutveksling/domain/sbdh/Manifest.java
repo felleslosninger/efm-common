@@ -52,8 +52,7 @@ public class Manifest {
 
     @XmlElement(name = "ManifestItem", required = true)
     @NotEmpty
-    @Valid
-    protected Set<ManifestItem> manifestItem;
+    protected Set<@Valid ManifestItem> manifestItem;
 
     @JsonProperty
     public Long getNumberOfItems() {

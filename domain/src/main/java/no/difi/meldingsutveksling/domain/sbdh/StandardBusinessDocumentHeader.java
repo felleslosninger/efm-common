@@ -69,15 +69,11 @@ public class StandardBusinessDocumentHeader {
 
     @XmlElement(name = "Sender", required = true)
     @Size(max = 1)
-    @Valid
-    @ConvertGroup(to = ValidationGroups.Partner.Sender.class)
-    private Set<@Valid Partner> sender;
+    private Set<@Valid @ConvertGroup(to = ValidationGroups.Partner.Sender.class) Partner> sender;
 
     @XmlElement(name = "Receiver", required = true)
     @Size(max = 1)
-    @Valid
-    @ConvertGroup(to = ValidationGroups.Partner.Receiver.class)
-    private Set<@Valid Partner> receiver;
+    private Set<@Valid @ConvertGroup(to = ValidationGroups.Partner.Receiver.class) Partner> receiver;
 
     @XmlElement(name = "DocumentIdentification", required = true)
     @NotNull

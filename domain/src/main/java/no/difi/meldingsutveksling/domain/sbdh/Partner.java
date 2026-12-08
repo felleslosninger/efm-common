@@ -53,9 +53,8 @@ public class Partner {
     protected PartnerIdentification identifier;
 
     @XmlElement(name = "ContactInformation")
-    @Valid
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    protected Set<ContactInformation> contactInformation;
+    protected Set<@Valid ContactInformation> contactInformation;
 
     /**
      * Gets the value of the contactInformation property.

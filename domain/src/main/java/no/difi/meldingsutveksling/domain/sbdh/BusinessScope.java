@@ -50,7 +50,6 @@ public class BusinessScope implements Serializable {
     @XmlElement(name = "Scope")
     @Size(min = 1)
     @NotNull
-    @Valid
     protected Set<@Valid Scope> scope;
 
     /**
