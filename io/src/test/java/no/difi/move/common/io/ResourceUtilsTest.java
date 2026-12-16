@@ -9,6 +9,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.WritableResource;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import reactor.core.publisher.Flux;
 
 import java.io.ByteArrayInputStream;
@@ -18,6 +19,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -193,5 +197,50 @@ class ResourceUtilsTest {
 
         assertThat(result).isNotNull();
         verify(plumber).pipe(eq("Converting Flux<DataBuffer> to InputStream"), any(), eq(reject));
+    }
+
+    @Test
+    void createPipedResource_returnsWhatTheFluxEmits() throws IOException {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        Flux<DataBuffer> flux = Flux.just("the ", "whole ", "file").map(ResourceUtilsTest::buffer);
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(new SimpleAsyncTaskExecutor()), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(new String(inputStream.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo("the whole file");
+        }
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_returnsWhatTheFluxEmitsInOtherThreads() throws IOException {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        Flux<DataBuffer> flux = Flux.interval(Duration.ofMillis(50)).take(3).map(i -> buffer("part" + i + " "));
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(new SimpleAsyncTaskExecutor()), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(new String(inputStream.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo("part0 part1 part2 ");
+        }
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_readingFailsWhenTheFluxFails() throws IOException {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        IllegalStateException failure = new IllegalStateException("connection reset");
+        Flux<DataBuffer> flux = Flux.concat(Flux.just(buffer("half")), Flux.error(failure));
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(new SimpleAsyncTaskExecutor()), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(new String(inputStream.readNBytes(4), StandardCharsets.UTF_8)).isEqualTo("half");
+            assertThatThrownBy(inputStream::read).isInstanceOf(IOException.class).hasCause(failure);
+        }
+        assertThat(rejected).containsExactly(failure);
+    }
+
+    private static DataBuffer buffer(String text) {
+        return DefaultDataBufferFactory.sharedInstance.wrap(text.getBytes(StandardCharsets.UTF_8));
     }
 }
