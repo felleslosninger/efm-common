@@ -5,13 +5,16 @@ import no.difi.move.common.io.pipe.Pipe;
 import no.difi.move.common.io.pipe.PipeResource;
 import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
+import org.jspecify.annotations.NonNull;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.WritableResource;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.util.StreamUtils;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -86,16 +89,39 @@ public class ResourceUtils {
      * Returns what the flux emits, written by another thread. If the flux fails, or writing fails, the failure is given
      * to reject, and reading the resource to the end fails with it as the cause. The plumber's task executor must not
      * run on a non-blocking Reactor thread, since the writer blocks until the flux is done.
+     * <p>
+     * Closing the resource's input stream cancels the flux, also when it emits nothing more, so the writer does not
+     * wait for it forever. The reader closing is not a failure, so nothing is given to reject for it, unless the
+     * writer was writing and failed for it.
      */
     public Resource createPipedResource(Flux<DataBuffer> flux, Plumber plumber, Reject reject) {
+        // Replays to a late subscriber, so the flux is cancelled also if the reader closes before the writer starts
+        Sinks.One<Boolean> readerClosed = Sinks.one();
         Pipe pipe = plumber.pipe("Converting Flux<DataBuffer> to InputStream",
             // Waits for the flux, also when it emits in other threads, and throws its failure, so the pipe can tell
             // the reader. The pipe closes the inlet when this returns.
-            inlet -> DataBufferUtils.write(flux, inlet)
+            inlet -> DataBufferUtils.write(flux.takeUntilOther(readerClosed.asMono()), inlet)
                 .map(DataBufferUtils::release)
                 .blockLast(),
             reject);
 
-        return new PipeResource(pipe, "Flux<DataBuffer> input");
+        return new PipeResource(pipe, "Flux<DataBuffer> input") {
+
+            @NonNull
+            @Override
+            public InputStream getInputStream() {
+                return new FilterInputStream(super.getInputStream()) {
+
+                    @Override
+                    public void close() throws IOException {
+                        try {
+                            super.close();
+                        } finally {
+                            readerClosed.tryEmitValue(true);
+                        }
+                    }
+                };
+            }
+        };
     }
 }

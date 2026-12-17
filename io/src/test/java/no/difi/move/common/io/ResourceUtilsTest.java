@@ -22,6 +22,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -238,6 +240,32 @@ class ResourceUtilsTest {
             assertThatThrownBy(inputStream::read).isInstanceOf(IOException.class).hasCause(failure);
         }
         assertThat(rejected).containsExactly(failure);
+    }
+
+    @Test
+    void createPipedResource_closingTheStreamCancelsAFluxThatEmitsNothingMore() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        CountDownLatch cancelled = new CountDownLatch(1);
+        CountDownLatch writerDone = new CountDownLatch(1);
+        Flux<DataBuffer> flux = Flux.concat(Flux.just(buffer("first")), Flux.<DataBuffer>never())
+            .doOnCancel(cancelled::countDown);
+        Plumber plumber = new Plumber(task -> new Thread(() -> {
+            try {
+                task.run();
+            } finally {
+                writerDone.countDown();
+            }
+        }).start());
+
+        Resource resource = ResourceUtils.createPipedResource(flux, plumber, rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(new String(inputStream.readNBytes(5), StandardCharsets.UTF_8)).isEqualTo("first");
+        }
+        // The writer is not left waiting for the flux forever
+        assertThat(cancelled.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).isEmpty();
     }
 
     private static DataBuffer buffer(String text) {
