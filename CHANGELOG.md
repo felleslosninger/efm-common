@@ -3,6 +3,20 @@
 ## Neste versjon
 
 ### Feilrettingar
+- MOVE-5647: `CreateCMSEncryptedAsice` (`dokumentpakking`) let ikkje lenger tråden som lagar ASiC-en, bli ståande og
+  vente når krypteringa feilar før ho les ASiC-en, t.d. på eit sertifikat som ikkje kan kodast, eller når tråden som
+  krypterer, ikkje kan startast. Før vart ASiC-pipa berre lukka når oppsettet av krypteringa hadde lukkast, så
+  skrivaren hang for alltid når ASiC-en var større enn pipa (32 KiB). Det kosta éin tråd per forsøk. Feilen fanst òg
+  før 5.4.0.
+  - Krypteringa er no eit steg i ASiC-pipa (`andThen` med `Reject`, `andFinally` med `WritableResource`), så `Pipe`
+    lukkar ASiC-pipa når krypteringa er ferdig, feilar eller ikkje kan startast. Reglane frå MOVE-5641 og MOVE-5642
+    gjeld då: den første feilen går til `reject` først, og feilen lukkinga gir hos ASiC-skrivaren, blir ikkje sendt.
+    Kan ikkje tråden som krypterer, startast, går feilen no til `reject` før han blir kasta. Feilar krypteringa medan
+    ho les ASiC-en, t.d. når utdata feilar, blir «Pipe closed» frå ASiC-skrivaren ikkje lenger sendt til `reject`. Før
+    kunne han kome før krypteringsfeilen og skjule han.
+  - `CreateAsice.createAsicePipe` gir pipa ASiC-en blir skriven til, for den som vil lese ho som eit steg.
+  - Den som les ressursen `createCmsEncryptedAsice(Input, Reject)` gir, er framleis ikkje eit steg, og må lese til
+    slutten eller lukke han. Det same gjeld andre som sender ein `PipeResource` til `CreateCMSDocument.encrypt`.
 - MOVE-5642: To svakheiter i `Pipe` og `ResourceUtils.createPipedResource` (`io`) som vart funne under MOVE-5641.
   - Eit steg i `andThen` som returnerer utan å lese inndata til slutten, let ikkje lenger skrivaren før seg bli
     ståande og vente. Inndata blir no alltid lukka når steget er ferdig, og skrivaren før feilar då når han skriv meir

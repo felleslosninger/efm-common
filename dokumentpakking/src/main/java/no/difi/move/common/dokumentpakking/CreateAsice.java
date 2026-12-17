@@ -25,11 +25,19 @@ public class CreateAsice {
     private final Plumber plumber;
 
     public Resource createAsice(Input input, Reject reject) {
-        Pipe pipe = plumber.pipe("Creating ASiC-E",
+        return new PipeResource(createAsicePipe(input, reject), "Creating ASiC-E");
+    }
+
+    /**
+     * Creates the ASiC-E in another thread, and returns the pipe it is written to. Read it with {@link Pipe#andThen} or
+     * {@link Pipe#andFinally}, so it is closed when reading is done, fails or cannot be started, and the thread writing
+     * the ASiC-E is not left waiting for a reader. The reader of {@link #createAsice(Input, Reject)} is not such a step:
+     * it must read to the end or close it.
+     */
+    public Pipe createAsicePipe(Input input, Reject reject) {
+        return plumber.pipe("Creating ASiC-E",
             inlet -> createAsice(input, new OutputStreamResource(inlet)),
             reject);
-
-        return new PipeResource(pipe, "Creating ASiC-E");
     }
 
     public void createAsice(Input input, WritableResource output) {
