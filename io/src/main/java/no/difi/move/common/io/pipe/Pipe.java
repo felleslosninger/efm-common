@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.concurrent.Executor;
@@ -238,8 +239,11 @@ public class Pipe {
         }
 
         private IOException explain(IOException e) {
-            // Set before the outlet is closed, so writing cannot fail since it was closed without this being set
-            return outlet.isClosedByStep() ? new OutletClosedByStepException(Pipe.this, e) : e;
+            // Set before the outlet is closed, so writing cannot fail since it was closed without this being set. Not
+            // when the writer was interrupted while it waited for space: that is a failure of its own.
+            return outlet.isClosedByStep() && !(e instanceof InterruptedIOException)
+                ? new OutletClosedByStepException(Pipe.this, e)
+                : e;
         }
 
         @Override

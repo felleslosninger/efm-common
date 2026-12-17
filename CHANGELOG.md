@@ -11,7 +11,8 @@
   - Å stoppe tidleg utan feil er eit gyldig val for steg i både `andThen` og `andFinally`, ikkje ein feil, sidan t.d.
     `ZipInputStream` ikkje les sentralkatalogen. Den feilen lukkinga gir hos skrivaren før, blir difor ikkje sendt til
     `reject`, slik at `PromiseMaker` ikkje rullar tilbake. Det gjeld òg når steget lukkar inndata sjølv, men berre
-    feilen som kjem av at skrivaren skreiv etter lukkinga, kjent att på at skrivefeilen er blant årsakene. Andre feil
+    feilen som kjem av at skrivaren skreiv etter lukkinga, kjent att på at skrivefeilen er blant årsakene (ikkje når
+    skrivaren vart avbroten medan han venta på plass). Andre feil
     hos han blir framleis sende til `reject`, òg når dei kjem etterpå, så om ein seinare feil der blir sendt, kan avhenge
     av om han kjem før neste skriving. Eit steg som må vite at det las alt, må lese til slutten.
   - Når eit steg feilar eller ikkje kan startast, går feilen hans til `reject` som i MOVE-5641 (og blir kasta for
@@ -25,7 +26,9 @@
     «Write end dead» om tråden som sende ein bit, var borte før neste bit kom, sjølv om nedlastinga var heil. Det kan
     skje med schedulerar som lagar ein ny tråd per oppgåve eller lèt trådar døy mellom bitar, ikkje med Netty sine
     event-loopar. Ei full pipe blokkerer heller ikkje lenger tråden fluxen sender i. Bitar som ikkje vart skrivne, blir
-    frigjorde når fluxen blir kansellert.
+    frigjorde når fluxen blir kansellert. Ein bit blir bedd om om gongen, etter at den før er skriven, som før, så ein
+    synkron flux kan vente på at lesaren har fått den førre. Når lesaren lukkar, blir fluxen kansellert med ein gong,
+    òg om han ventar i skrivetråden.
   - Ein feil frå fluxen går no til lesaren og `reject` som han er, òg når han er sjekka (t.d. `PrematureCloseException`),
     ikkje pakka inn i `ReactiveException`.
 - MOVE-5641: Ein `Pipe` (`io`) der skrivetråden feilar, ser ikkje lenger ut som ein vanleg slutt på straumen for lesaren.

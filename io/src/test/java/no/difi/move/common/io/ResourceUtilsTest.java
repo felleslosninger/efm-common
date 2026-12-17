@@ -30,6 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -305,6 +306,65 @@ class ResourceUtilsTest {
     }
 
     @Test
+    void createPipedResource_aSynchronousFluxCanWaitForTheReaderBetweenBuffers() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        Semaphore read = new Semaphore(0);
+        // Emits in the writer's thread, and only after the reader got the buffer before
+        Flux<DataBuffer> flux = Flux.<DataBuffer, Integer>generate(() -> 0, (i, sink) -> {
+            if (i == 3) {
+                sink.complete();
+            } else if (i > 0 && !tryAcquire(read)) {
+                sink.error(new IllegalStateException("The reader did not get the buffer before"));
+            } else {
+                sink.next(buffer("part" + i + " "));
+            }
+            return i + 1;
+        });
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(new SimpleAsyncTaskExecutor()), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            for (int i = 0; i < 3; i++) {
+                assertThat(new String(inputStream.readNBytes(6), StandardCharsets.UTF_8)).isEqualTo("part" + i + " ");
+                read.release();
+            }
+            assertThat(inputStream.read()).isNegative();
+        }
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_closingTheStreamCancelsASynchronousFluxThatWaitsInTheWriter() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        CountDownLatch cancelled = new CountDownLatch(1);
+        CountDownLatch writerDone = new CountDownLatch(1);
+        // Waits in the writer's thread, while it subscribes, until it is cancelled
+        Flux<DataBuffer> flux = Flux.create(sink -> {
+            sink.onCancel(cancelled::countDown);
+            sink.next(buffer("first"));
+            try {
+                cancelled.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Plumber plumber = new Plumber(task -> new Thread(() -> {
+            try {
+                task.run();
+            } finally {
+                writerDone.countDown();
+            }
+        }).start());
+
+        Resource resource = ResourceUtils.createPipedResource(flux, plumber, rejected::add);
+
+        resource.getInputStream().close();
+        assertThat(cancelled.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(writerDone.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
     void createPipedResource_closingTheStreamBeforeTheWriterStartsCancelsTheFlux() throws Exception {
         List<Throwable> rejected = new CopyOnWriteArrayList<>();
         CountDownLatch cancelled = new CountDownLatch(1);
@@ -385,7 +445,7 @@ class ResourceUtilsTest {
         List<Throwable> rejected = new CopyOnWriteArrayList<>();
         CountDownLatch cancelled = new CountDownLatch(1);
         List<PooledDataBuffer> emitted = new CopyOnWriteArrayList<>();
-        // Each larger than half the pipe, so some are still waiting to be written when the reader closes. Then the flux
+        // Together more than the pipe holds, so the writer is still writing when the reader closes. Then the flux
         // emits nothing more, so only cancelling ends it.
         Flux<DataBuffer> flux = Flux.concat(
                 Flux.range(0, 10).map(i -> pooledBuffer(20_000)).doOnNext(emitted::add),
@@ -404,8 +464,8 @@ class ResourceUtilsTest {
         assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
         // The reader closing is not a failure
         assertThat(rejected).isEmpty();
-        // Once each, the ones written and the ones left
-        assertThat(emitted).hasSizeGreaterThan(2);
+        // Once each, written or not
+        assertThat(emitted).isNotEmpty();
         // A buffer emitted while the writer stopped is released by the thread that emitted it, maybe a little later
         emitted.forEach(buffer -> verify(buffer, timeout(5000)).release());
         emitted.forEach(buffer -> verify(buffer).release());
@@ -439,6 +499,15 @@ class ResourceUtilsTest {
         when(buffer.read(any(byte[].class))).thenReturn(buffer);
         when(buffer.isAllocated()).thenReturn(true);
         return buffer;
+    }
+
+    private static boolean tryAcquire(Semaphore semaphore) {
+        try {
+            return semaphore.tryAcquire(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private static void awaitWaiting(Thread thread) {

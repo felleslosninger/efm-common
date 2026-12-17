@@ -140,8 +140,6 @@ public class ResourceUtils {
      */
     private static final class DataBufferWriter extends BaseSubscriber<DataBuffer> {
 
-        // Buffers the flux may emit before they are written. Few, since each may be large.
-        private static final int PREFETCH = 4;
         private static final Object COMPLETE = new Object();
         private static final Object READER_CLOSED = new Object();
 
@@ -154,8 +152,10 @@ public class ResourceUtils {
          * closes. Throws the failure, unless the reader has closed: then no one reads what is left.
          */
         private void write(Flux<DataBuffer> flux, OutputStream output) {
-            flux.doOnDiscard(DataBuffer.class, DataBufferUtils::release).subscribe(this);
             try {
+                // A synchronous flux emits in this thread, while subscribing or requesting. One buffer is requested at
+                // a time, after the one before is written, so such a flux can wait for the reader to read it.
+                flux.doOnDiscard(DataBuffer.class, DataBufferUtils::release).subscribe(this);
                 while (true) {
                     Object signal = take();
                     if (signal == COMPLETE || signal == READER_CLOSED) {
@@ -192,6 +192,9 @@ public class ResourceUtils {
         }
 
         private void readerClosed() {
+            // Here, not only by the writer: a synchronous flux may be waiting to be cancelled in the writer's thread,
+            // while it subscribes or requests. If the flux has not been subscribed to yet, it is cancelled when it is.
+            cancel();
             // Wakes the writer also when the flux emits nothing more
             signals.add(READER_CLOSED);
         }
@@ -235,7 +238,7 @@ public class ResourceUtils {
 
         @Override
         protected void hookOnSubscribe(Subscription subscription) {
-            subscription.request(PREFETCH);
+            subscription.request(1);
         }
 
         @Override

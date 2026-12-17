@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.util.List;
@@ -390,6 +391,41 @@ class PipeTest {
         }
         assertThat(failed.await(10, TimeUnit.SECONDS)).isTrue();
         assertThat(rejected).containsExactly(failure);
+    }
+
+    @Test
+    void aWriterInterruptedWhileTheStepBeforeItClosesIsRejected() throws Exception {
+        AtomicReference<Thread> firstThread = new AtomicReference<>();
+        Pipe pipe = Pipe.of(executor, "first", inlet -> {
+            firstThread.set(Thread.currentThread());
+            PipeOperations.copy(largeInput()).accept(inlet);
+        }, reject).andThen("second", (input, output) -> {
+            readNBytes(input, 5);
+            // Interrupts the first writer while it waits for space, and closes before it can go on: it waits for the
+            // pipe, which is held here. Closed only when it no longer waits, since a wait that is both interrupted and
+            // notified may return as if only notified.
+            while (true) {
+                synchronized (input) {
+                    Thread first = firstThread.get();
+                    if (first != null && first.getState() == Thread.State.TIMED_WAITING) {
+                        first.interrupt();
+                        while (first.getState() != Thread.State.BLOCKED) {
+                            Thread.onSpinWait();
+                        }
+                        close(input);
+                        return;
+                    }
+                }
+                Thread.onSpinWait();
+            }
+        });
+
+        try (InputStream outlet = pipe.outlet()) {
+            assertThat(read(outlet)).isEmpty();
+        }
+        awaitPipeThreads();
+        // Being interrupted is a failure of the writer's own, not caused by the step closing
+        assertThat(rejected).singleElement().satisfies(t -> assertThat(t).hasRootCauseInstanceOf(InterruptedIOException.class));
     }
 
     @Test
