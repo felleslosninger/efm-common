@@ -5,7 +5,7 @@ import org.springframework.core.task.TaskExecutor;
 import org.springframework.lang.Nullable;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
@@ -46,9 +46,9 @@ public class PromiseMaker {
         if (transactionTemplate == null) {
             return action.apply(reject);
         }
-        AtomicBoolean rejected = new AtomicBoolean();
+        AtomicReference<Throwable> rejected = new AtomicReference<>();
         Reject recordingReject = t -> {
-            rejected.set(true);
+            rejected.compareAndSet(null, t);
             reject.reject(t);
         };
         return transactionTemplate.execute(status -> {
@@ -61,7 +61,12 @@ public class PromiseMaker {
                 reject.reject(e);
                 throw e;
             }
-            if (rejected.get()) {
+            Throwable failure = rejected.get();
+            if (failure != null) {
+                // Rejected here too, since the thread that recorded it may not have rejected the promise yet: else the
+                // promise could be resolved below, and await() return, for what is rolled back. The promise keeps the
+                // first rejection, so this changes nothing if it is rejected already.
+                reject.reject(failure);
                 // The promise is rejected, so await() throws: what the action stored must not be committed
                 status.setRollbackOnly();
             }
