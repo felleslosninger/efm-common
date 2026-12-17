@@ -173,6 +173,11 @@ public class ResourceUtils {
                     }
                     request(1);
                 }
+            } catch (RuntimeException e) {
+                // Like being interrupted while waiting: no one reads what is left
+                if (!closedByReader) {
+                    throw e;
+                }
             } finally {
                 // Also when writing failed or the thread was interrupted. Set before the buffers left are released,
                 // so a buffer emitted after is released by hookOnNext.

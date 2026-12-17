@@ -31,6 +31,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -301,6 +302,41 @@ class ResourceUtilsTest {
         }
         assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
         assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_closingTheStreamBeforeTheWriterStartsCancelsTheFlux() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        CountDownLatch cancelled = new CountDownLatch(1);
+        Flux<DataBuffer> flux = Flux.<DataBuffer>never().doOnCancel(cancelled::countDown);
+        AtomicReference<Runnable> writer = new AtomicReference<>();
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(writer::set), rejected::add);
+
+        resource.getInputStream().close();
+        Thread thread = Thread.ofPlatform().start(writer.get());
+        assertThat(cancelled.await(10, TimeUnit.SECONDS)).isTrue();
+        thread.join();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_aFailureOfTheFluxAfterTheReaderClosedIsNotRejected() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        // More than the pipe holds, so the writer is still writing it when the reader closes and the flux has failed
+        PooledDataBuffer buffer = pooledBuffer(40_000);
+        Flux<DataBuffer> flux = Flux.concat(Flux.just(buffer), Flux.error(new IllegalStateException("connection reset")));
+        ExecutorService executor = Executors.newCachedThreadPool();
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(executor::execute), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(inputStream.read()).isNotNegative();
+        }
+        executor.shutdown();
+        assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).isEmpty();
+        verify(buffer).release();
     }
 
     @Test

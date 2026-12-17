@@ -14,8 +14,9 @@
     feilen som kjem av at skrivaren skreiv etter lukkinga, kjent att på at skrivefeilen er blant årsakene. Andre feil
     hos han blir framleis sende til `reject`, òg når dei kjem etterpå, så om ein seinare feil der blir sendt, kan avhenge
     av om han kjem før neste skriving. Eit steg som må vite at det las alt, må lese til slutten.
-  - Når eit steg feilar eller ikkje kan startast, går feilen hans til `reject` og blir kasta som i MOVE-5641, men
-    feilen lukkinga fører til hos skrivaren før, blir no ikkje sendt til `reject` i det heile, berre ikkje først.
+  - Når eit steg feilar eller ikkje kan startast, går feilen hans til `reject` som i MOVE-5641 (og blir kasta for
+    `andFinally` og når steget ikkje kan startast). Feilen lukkinga fører til hos skrivaren før, blir no ikkje sendt til
+    `reject` i det heile, i staden for berre å kome etter.
   - Ein lesar av `outlet()` direkte, t.d. gjennom `PipeResource`, er ikkje eit steg. Lukkar han før slutten, blir
     feilen det gir hos skrivaren, framleis sendt til `reject`. Kjeder som les `outlet()` i skrivaren til neste pipe i
     staden for å bruke `andThen`, får difor ikkje det nye, òg når lesaren er ein `ZipInputStream`.

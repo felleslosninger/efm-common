@@ -31,7 +31,8 @@ import java.util.function.Consumer;
  * step stopped, so whether a failure there is rejected may depend on whether it comes before the next write. A step
  * that needs to know that what it read was whole, must read to the end: then a failure of the writer before it makes
  * reading fail. A reader of {@link #outlet()} directly, as through a {@link PipeResource}, is not a step: if it closes
- * the outlet before the end, the failure that causes in the writer is rejected.
+ * the outlet before the end, the failure that causes in the writer is rejected, unless the writer handles it, as
+ * {@code ResourceUtils.createPipedResource} does.
  */
 @Slf4j
 @SuppressWarnings("unused")
