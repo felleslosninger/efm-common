@@ -3,6 +3,30 @@
 ## Neste versjon
 
 ### Feilrettingar
+- MOVE-5641: Ein `Pipe` (`io`) der skrivetråden feilar, ser ikkje lenger ut som ein vanleg slutt på straumen for lesaren.
+  Før vart innløpet lukka som om skrivaren var ferdig, og feilen gjekk berre til `reject`. Lesaren kunne difor lagre
+  avkorta data, t.d. ein ASiC utan vedlegg ved broten nedlasting, og transaksjonen vart committa.
+  - Lesaren får no ein `IOException` med feilen som årsak der slutten ville ha vore. Det som vart skrive før feilen,
+    kan framleis lesast. Det er aldri ein `EOFException`, sidan t.d. `ZipInputStream` tek det for slutten.
+  - Feilen går til `reject` før lesaren kan sjå han. I ei `andThen`-kjede er det difor den første feilen som går til
+    `reject` først, ikkje feilen han fører til lenger ned i kjeda.
+  - Når skrivaren sjølv lukkar innløpet, blir det berre flusha. Pipa lukkar det når skrivaren har returnert eller
+    feila, så lesaren ser ikkje slutten før då. Ein skrivar som lukkar innløpet og så ventar på lesaren, vil difor
+    hengje. Ingen av skrivarane i efm-common gjer det.
+  - Når skrivaren i ein `andThen` feilar eller ikkje kan startast, blir utløpet han les frå, lukka, så skrivaren
+    før han ikkje ventar på ein lesar for alltid. `andFinally` lukkar utløpet òg når lesaren feilar. Feilen som
+    gjorde at utløpet vart lukka (frå lesaren, eller at skrivaren ikkje kunne startast), går til `reject` før
+    utløpet blir lukka, og blir så kasta. Feilen lukkinga fører til hos skrivaren før, kjem difor ikkje først.
+  - `ResourceUtils.createPipedResource` ventar no på fluxen og sender feilen hans vidare til lesaren og til `reject`.
+    Før vart ein feil i fluxen berre logga av Reactor, og lesaren fekk ein vanleg slutt. Ein flux som sender i andre
+    trådar (t.d. frå `WebClient`), gav før ein tom eller avkorta straum, sidan pipa vart lukka med ein gong.
+    Når lesaren lukkar straumen, blir fluxen avbroten, òg når han ikkje sender meir, så skrivetråden ikkje ventar
+    på han for alltid. At lesaren lukkar, er ikkje ein feil og går ikkje til `reject`, heller ikkje når skrivinga
+    eller fluxen feilar av di lesaren har lukka (t.d. fordi avbrytinga avbryt tråden fluxen sender i).
+  - `PromiseMaker` rullar no tilbake transaksjonen når noko er sendt til `reject` før handlinga returnerer, òg når
+    handlinga ikkje kastar. `await()` kastar i det tilfellet, så det som vart lagra, skal ikkje committast. API-et er
+    uendra. Ein feil som kjem til `reject` etter at handlinga har returnert, kan ikkje rulle henne tilbake, så ei
+    handling som lagrar det ho les frå ei pipe, bør lese til slutten først.
 - MOVE-5590: SBDH-modellen (`domain`) har no `@Valid` berre på typeargumentet (t.d. `Set<@Valid Partner>`), ikkje på
   sjølve `Set`-en. Hibernate Validator loggar difor ikkje lenger åtvaringa HV000271 for `sender`, `receiver`,
   `scope`, `scopeInformation`, `manifestItem` og `contactInformation`. `@ConvertGroup` for `sender` og `receiver` er
