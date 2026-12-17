@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @UtilityClass
 @SuppressWarnings("unused")
@@ -91,18 +92,31 @@ public class ResourceUtils {
      * run on a non-blocking Reactor thread, since the writer blocks until the flux is done.
      * <p>
      * Closing the resource's input stream cancels the flux, also when it emits nothing more, so the writer does not
-     * wait for it forever. The reader closing is not a failure, so nothing is given to reject for it, unless the
-     * writer was writing and failed for it.
+     * wait for it forever. The reader closing is not a failure, so nothing is given to reject for it, also when writing
+     * or the flux fails because of it.
      */
     public Resource createPipedResource(Flux<DataBuffer> flux, Plumber plumber, Reject reject) {
+        AtomicBoolean closedByReader = new AtomicBoolean();
         // Replays to a late subscriber, so the flux is cancelled also if the reader closes before the writer starts
         Sinks.One<Boolean> readerClosed = Sinks.one();
         Pipe pipe = plumber.pipe("Converting Flux<DataBuffer> to InputStream",
-            // Waits for the flux, also when it emits in other threads, and throws its failure, so the pipe can tell
-            // the reader. The pipe closes the inlet when this returns.
-            inlet -> DataBufferUtils.write(flux.takeUntilOther(readerClosed.asMono()), inlet)
-                .map(DataBufferUtils::release)
-                .blockLast(),
+            inlet -> {
+                try {
+                    // Waits for the flux, also when it emits in other threads, and throws its failure, so the pipe can
+                    // tell the reader. The pipe closes the inlet when this returns.
+                    DataBufferUtils.write(flux.takeUntilOther(readerClosed.asMono())
+                                // A buffer emitted while the flux is cancelled is released, not lost
+                                .doOnDiscard(DataBuffer.class, DataBufferUtils::release), inlet)
+                        .map(DataBufferUtils::release)
+                        .blockLast();
+                } catch (RuntimeException e) {
+                    // Writing fails when the reader has closed, and cancelling may interrupt a thread the flux emits
+                    // in. Neither is a failure: no one reads what is left.
+                    if (!closedByReader.get()) {
+                        throw e;
+                    }
+                }
+            },
             reject);
 
         return new PipeResource(pipe, "Flux<DataBuffer> input") {
@@ -114,6 +128,8 @@ public class ResourceUtils {
 
                     @Override
                     public void close() throws IOException {
+                        // Before the stream is closed and the flux cancelled, so the writer sees it when they make it fail
+                        closedByReader.set(true);
                         try {
                             super.close();
                         } finally {

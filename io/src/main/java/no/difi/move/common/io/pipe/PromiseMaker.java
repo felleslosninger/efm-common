@@ -48,7 +48,8 @@ public class PromiseMaker {
         }
         AtomicReference<Throwable> rejected = new AtomicReference<>();
         Reject recordingReject = t -> {
-            rejected.compareAndSet(null, t);
+            // Also a reject without a cause rolls back
+            rejected.compareAndSet(null, t != null ? t : new PromiseRuntimeException("Rejected without a cause"));
             reject.reject(t);
         };
         return transactionTemplate.execute(status -> {

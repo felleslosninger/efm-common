@@ -101,9 +101,13 @@ public class Pipe {
         } catch (RuntimeException | Error e) {
             if (input != null) {
                 // Rejected before the input is closed, so the failure that closing causes in the thread writing the
-                // input is not the one reported first. That thread could else wait for a reader forever.
-                rejectQuietly(e);
-                closeQuietly(input);
+                // input is not the one reported first. Closed also if reject throws: that thread could else wait for a
+                // reader forever.
+                try {
+                    rejectQuietly(e);
+                } finally {
+                    closeQuietly(input);
+                }
             }
             throw e;
         }
@@ -136,7 +140,7 @@ public class Pipe {
             inlet.flush();
             inlet.closeAndSignalEnd();
         } catch (IOException e) {
-            reject.reject(e);
+            rejectQuietly(e);
         }
     }
 
@@ -146,6 +150,12 @@ public class Pipe {
         } catch (RuntimeException e) {
             // The reader still gets the failure. Nothing would else see this, since the thread is the executor's.
             log.warn("Could not reject the failure of: {}", description, e);
+        } catch (Error e) {
+            // Not swallowed, but the failure that was to be rejected is kept with it
+            if (e != t) {
+                e.addSuppressed(t);
+            }
+            throw e;
         }
     }
 

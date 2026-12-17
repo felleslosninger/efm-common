@@ -21,7 +21,8 @@
     Før vart ein feil i fluxen berre logga av Reactor, og lesaren fekk ein vanleg slutt. Ein flux som sender i andre
     trådar (t.d. frå `WebClient`), gav før ein tom eller avkorta straum, sidan pipa vart lukka med ein gong.
     Når lesaren lukkar straumen, blir fluxen avbroten, òg når han ikkje sender meir, så skrivetråden ikkje ventar
-    på han for alltid. At lesaren lukkar, er ikkje ein feil og går ikkje til `reject`.
+    på han for alltid. At lesaren lukkar, er ikkje ein feil og går ikkje til `reject`, heller ikkje når skrivinga
+    eller fluxen feilar av di lesaren har lukka (t.d. fordi avbrytinga avbryt tråden fluxen sender i).
   - `PromiseMaker` rullar no tilbake transaksjonen når noko er sendt til `reject` før handlinga returnerer, òg når
     handlinga ikkje kastar. `await()` kastar i det tilfellet, så det som vart lagra, skal ikkje committast. API-et er
     uendra. Ein feil som kjem til `reject` etter at handlinga har returnert, kan ikkje rulle henne tilbake, så ei

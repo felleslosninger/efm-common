@@ -283,6 +283,36 @@ class PipeTest {
     }
 
     @Test
+    void andThenClosesItsInputAlsoWhenRejectThrowsAnError() throws Exception {
+        CountDownLatch firstFailed = new CountDownLatch(1);
+        AssertionError rejectFailed = new AssertionError("reject failed");
+        AtomicReference<Executor> current = new AtomicReference<>(executor);
+        Pipe first = Pipe.of(task -> current.get().execute(task), "first", inlet -> {
+            for (int i = 0; i < 100_000; i++) {
+                write(inlet, "more than the pipe holds ");
+            }
+        }, t -> {
+            if (t instanceof RejectedExecutionException) {
+                throw rejectFailed;
+            }
+            rejected.add(t);
+            firstFailed.countDown();
+        });
+        RejectedExecutionException full = new RejectedExecutionException("No thread available");
+        current.set(task -> {
+            throw full;
+        });
+
+        // The failure to start is kept with the error from reject
+        assertThatThrownBy(() -> first.andThen("second", PipeTest::copy))
+            .isSameAs(rejectFailed)
+            .hasSuppressedException(full);
+        // The first writer is not left waiting for a reader that is never started
+        assertThat(firstFailed.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).singleElement().isInstanceOf(UncheckedIOException.class);
+    }
+
+    @Test
     void andFinallyFailsWhenTheWriterFails() {
         IllegalStateException failure = new IllegalStateException("broken off");
         Pipe pipe = Pipe.of(executor, "test", inlet -> {

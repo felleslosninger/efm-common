@@ -59,6 +59,17 @@ class PromiseMakerTest {
     }
 
     @Test
+    void rollsBackWhenTheActionRejectsWithoutACause() {
+        Promise<String> promise = promiseMaker.promise(reject -> {
+            reject.reject(null);
+            return "stored anyway";
+        });
+
+        assertThatThrownBy(promise::await).isInstanceOf(PromiseRuntimeException.class);
+        assertThat(transactionManager.outcomes).containsExactly("rollback");
+    }
+
+    @Test
     void doesNotCommitWhatWasReadFromAPipeWhoseWriterFailed() {
         IllegalStateException failure = new IllegalStateException("download broken off");
         List<String> stored = new CopyOnWriteArrayList<>();

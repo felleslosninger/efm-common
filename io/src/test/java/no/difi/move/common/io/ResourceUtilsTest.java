@@ -11,6 +11,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import reactor.core.publisher.Flux;
+import reactor.core.scheduler.Schedulers;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -264,6 +265,31 @@ class ResourceUtilsTest {
         }
         // The writer is not left waiting for the flux forever
         assertThat(cancelled.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_closingTheStreamWhileAFluxInAnotherThreadWritesIsNotRejected() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        CountDownLatch writerDone = new CountDownLatch(1);
+        // Far more than the pipe holds, emitted in a scheduler's thread, which cancelling interrupts while it writes
+        Flux<DataBuffer> flux = Flux.range(0, 1000)
+            .<DataBuffer>map(i -> DefaultDataBufferFactory.sharedInstance.wrap(new byte[8192]))
+            .publishOn(Schedulers.parallel());
+        Plumber plumber = new Plumber(task -> new Thread(() -> {
+            try {
+                task.run();
+            } finally {
+                writerDone.countDown();
+            }
+        }).start());
+
+        Resource resource = ResourceUtils.createPipedResource(flux, plumber, rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(inputStream.read()).isNotNegative();
+        }
         assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
         assertThat(rejected).isEmpty();
     }
