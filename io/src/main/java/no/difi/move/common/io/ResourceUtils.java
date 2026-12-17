@@ -6,6 +6,7 @@ import no.difi.move.common.io.pipe.PipeResource;
 import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.reactivestreams.Subscription;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.WritableResource;
@@ -137,6 +138,9 @@ public class ResourceUtils {
      * thread that wrote last for the writer, and reading fails with "Write end dead" when that thread is gone, as the
      * thread a flux emits in may be between two buffers. Writing in the thread a flux emits in would also block it while
      * the pipe is full, and that may be an event loop.
+     * <p>
+     * A synchronous flux emits in the thread that calls {@link #write}, while it subscribes or requests. What it emits
+     * is written at once, as it is emitted, since the flux may wait for the reader to read it before it returns.
      */
     private static final class DataBufferWriter extends BaseSubscriber<DataBuffer> {
 
@@ -146,15 +150,19 @@ public class ResourceUtils {
         private final BlockingQueue<Object> signals = new LinkedBlockingQueue<>();
         private volatile boolean closedByReader;
         private volatile boolean stopped;
+        private volatile @Nullable Thread writerThread;
+        private @Nullable OutputStream output;
 
         /**
          * Waits for the flux and writes what it emits, until it completes or fails, writing fails, or the reader
          * closes. Throws the failure, unless the reader has closed: then no one reads what is left.
          */
         private void write(Flux<DataBuffer> flux, OutputStream output) {
+            this.output = output;
+            writerThread = Thread.currentThread();
             try {
-                // A synchronous flux emits in this thread, while subscribing or requesting. One buffer is requested at
-                // a time, after the one before is written, so such a flux can wait for the reader to read it.
+                // One buffer is requested at a time, after the one before is written, so a flux that emits in this
+                // thread can wait for the reader to read it.
                 flux.doOnDiscard(DataBuffer.class, DataBufferUtils::release).subscribe(this);
                 while (true) {
                     Object signal = take();
@@ -243,6 +251,18 @@ public class ResourceUtils {
 
         @Override
         protected void hookOnNext(DataBuffer buffer) {
+            OutputStream out = output;
+            if (Thread.currentThread() == writerThread && out != null && !stopped) {
+                // Emitted while the writer subscribes or requests, so it cannot take it from the queue before the flux
+                // returns. Nothing else is queued, since only one buffer is requested at a time. A failure to write
+                // fails the flux, and comes to the writer through hookOnError.
+                if (write(buffer, out)) {
+                    request(1);
+                } else {
+                    cancel();
+                }
+                return;
+            }
             signals.add(buffer);
             if (stopped) {
                 releaseBuffers();

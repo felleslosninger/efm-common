@@ -365,6 +365,42 @@ class ResourceUtilsTest {
     }
 
     @Test
+    void createPipedResource_readsWhatASynchronousFluxThatWaitsInTheWriterEmitted() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        CountDownLatch cancelled = new CountDownLatch(1);
+        CountDownLatch writerDone = new CountDownLatch(1);
+        // Emits, and then waits in the writer's thread, while it subscribes, until it is cancelled
+        Flux<DataBuffer> flux = Flux.create(sink -> {
+            sink.onCancel(cancelled::countDown);
+            sink.next(buffer("first"));
+            try {
+                cancelled.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Plumber plumber = new Plumber(task -> new Thread(() -> {
+            try {
+                task.run();
+            } finally {
+                writerDone.countDown();
+            }
+        }).start());
+
+        Resource resource = ResourceUtils.createPipedResource(flux, plumber, rejected::add);
+
+        long start = System.nanoTime();
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(new String(inputStream.readNBytes(5), StandardCharsets.UTF_8)).isEqualTo("first");
+        }
+        // Not only when the flux stopped waiting
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+        assertThat(cancelled.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(writerDone.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
     void createPipedResource_closingTheStreamBeforeTheWriterStartsCancelsTheFlux() throws Exception {
         List<Throwable> rejected = new CopyOnWriteArrayList<>();
         CountDownLatch cancelled = new CountDownLatch(1);

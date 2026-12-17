@@ -26,9 +26,10 @@
     «Write end dead» om tråden som sende ein bit, var borte før neste bit kom, sjølv om nedlastinga var heil. Det kan
     skje med schedulerar som lagar ein ny tråd per oppgåve eller lèt trådar døy mellom bitar, ikkje med Netty sine
     event-loopar. Ei full pipe blokkerer heller ikkje lenger tråden fluxen sender i. Bitar som ikkje vart skrivne, blir
-    frigjorde når fluxen blir kansellert. Ein bit blir bedd om om gongen, etter at den før er skriven, som før, så ein
-    synkron flux kan vente på at lesaren har fått den førre. Når lesaren lukkar, blir fluxen kansellert med ein gong,
-    òg om han ventar i skrivetråden.
+    frigjorde når fluxen blir kansellert. Ein bit blir bedd om om gongen, etter at den før er skriven, som før. Ein
+    synkron flux, som sender i skrivetråden medan han blir abonnert på eller bedd om meir, får det han sender skrive
+    med ein gong, så han kan vente på lesaren. Når lesaren lukkar, blir fluxen kansellert med ein gong, òg om han
+    ventar i skrivetråden.
   - Ein feil frå fluxen går no til lesaren og `reject` som han er, òg når han er sjekka (t.d. `PrematureCloseException`),
     ikkje pakka inn i `ReactiveException`.
 - MOVE-5641: Ein `Pipe` (`io`) der skrivetråden feilar, ser ikkje lenger ut som ein vanleg slutt på straumen for lesaren.
