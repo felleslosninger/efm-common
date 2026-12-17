@@ -14,7 +14,9 @@
     feila, så lesaren ser ikkje slutten før då. Ein skrivar som lukkar innløpet og så ventar på lesaren, vil difor
     hengje. Ingen av skrivarane i efm-common gjer det.
   - Når skrivaren i ein `andThen` feilar eller ikkje kan startast, blir utløpet han les frå, lukka, så skrivaren
-    før han ikkje ventar på ein lesar for alltid. `andFinally` lukkar utløpet òg når lesaren feilar.
+    før han ikkje ventar på ein lesar for alltid. `andFinally` lukkar utløpet òg når lesaren feilar. Feilen som
+    gjorde at utløpet vart lukka (frå lesaren, eller at skrivaren ikkje kunne startast), går til `reject` før
+    utløpet blir lukka, og blir så kasta. Feilen lukkinga fører til hos skrivaren før, kjem difor ikkje først.
   - `ResourceUtils.createPipedResource` ventar no på fluxen og sender feilen hans vidare til lesaren og til `reject`.
     Før vart ein feil i fluxen berre logga av Reactor, og lesaren fekk ein vanleg slutt. Ein flux som sender i andre
     trådar (t.d. frå `WebClient`), gav før ein tom eller avkorta straum, sidan pipa vart lukka med ein gong.

@@ -65,7 +65,8 @@ public class Pipe {
     /**
      * Runs the consumer in another thread, reading this pipe's outlet and writing to the returned pipe. If the consumer
      * fails, this pipe's outlet is closed, so this pipe's writer is not left waiting for a reader. That is also done if
-     * the consumer cannot be started.
+     * the consumer cannot be started: then the failure to start it is given to reject before the outlet is closed, and
+     * then thrown.
      */
     public Pipe andThen(String description, BiConsumer<PipedInputStream, PipedOutputStream> consumer) {
         Pipe newPipe = new Pipe(executor, description, reject);
@@ -74,11 +75,16 @@ public class Pipe {
     }
 
     /**
-     * Runs the consumer in this thread, reading the outlet, and closes the outlet when it returns or fails.
+     * Runs the consumer in this thread, reading the outlet, and closes the outlet when it returns or fails. If it fails,
+     * the failure is given to reject before the outlet is closed, and then thrown.
      */
     public void andFinally(Consumer<PipedInputStream> consumer) {
         try {
             consumer.accept(outlet);
+        } catch (RuntimeException | Error e) {
+            // Before the outlet is closed, so the failure that closing causes in the writer is not the one reported first
+            rejectQuietly(e);
+            throw e;
         } finally {
             try {
                 outlet.close();
@@ -93,8 +99,12 @@ public class Pipe {
         try {
             executor.execute(() -> run(writer, input));
         } catch (RuntimeException | Error e) {
-            // The thread writing the input could else wait for a reader forever
-            closeQuietly(input);
+            if (input != null) {
+                // Rejected before the input is closed, so the failure that closing causes in the thread writing the
+                // input is not the one reported first. That thread could else wait for a reader forever.
+                rejectQuietly(e);
+                closeQuietly(input);
+            }
             throw e;
         }
     }

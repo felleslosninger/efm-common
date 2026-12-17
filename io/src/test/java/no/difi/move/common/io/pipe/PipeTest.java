@@ -264,7 +264,9 @@ class PipeTest {
             }
         }, t -> {
             rejected.add(t);
-            firstFailed.countDown();
+            if (t instanceof UncheckedIOException) {
+                firstFailed.countDown();
+            }
         });
         RejectedExecutionException full = new RejectedExecutionException("No thread available");
         current.set(task -> {
@@ -274,7 +276,10 @@ class PipeTest {
         assertThatThrownBy(() -> first.andThen("second", PipeTest::copy)).isSameAs(full);
         // The first writer is not left waiting for a reader that is never started
         assertThat(firstFailed.await(10, TimeUnit.SECONDS)).isTrue();
-        assertThat(rejected).singleElement().isInstanceOf(UncheckedIOException.class);
+        // The failure to start went to reject before the failure that closing the input caused in the first writer
+        assertThat(rejected).hasSize(2);
+        assertThat(rejected.getFirst()).isSameAs(full);
+        assertThat(rejected.get(1)).isInstanceOf(UncheckedIOException.class);
     }
 
     @Test
@@ -293,23 +298,28 @@ class PipeTest {
 
     @Test
     void andFinallyClosesTheOutletWhenTheReaderFails() throws Exception {
-        CountDownLatch writerDone = new CountDownLatch(1);
+        CountDownLatch writerFailed = new CountDownLatch(1);
         IllegalStateException failure = new IllegalStateException("reader failed");
         Pipe pipe = Pipe.of(executor, "test", inlet -> {
-            try {
-                for (int i = 0; i < 100_000; i++) {
-                    write(inlet, "more than the pipe holds ");
-                }
-            } finally {
-                writerDone.countDown();
+            for (int i = 0; i < 100_000; i++) {
+                write(inlet, "more than the pipe holds ");
             }
-        }, reject);
+        }, t -> {
+            rejected.add(t);
+            if (t instanceof UncheckedIOException) {
+                writerFailed.countDown();
+            }
+        });
 
         assertThatThrownBy(() -> pipe.andFinally(outlet -> {
             throw failure;
         })).isSameAs(failure);
         // The writer is not left waiting for a reader that is gone
-        assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(writerFailed.await(10, TimeUnit.SECONDS)).isTrue();
+        // The reader's failure went to reject before the failure that closing the outlet caused in the writer
+        assertThat(rejected).hasSize(2);
+        assertThat(rejected.getFirst()).isSameAs(failure);
+        assertThat(rejected.get(1)).isInstanceOf(UncheckedIOException.class);
     }
 
     private static void copy(InputStream input, OutputStream output) {
