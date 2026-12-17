@@ -13,6 +13,7 @@ import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.core.io.buffer.PooledDataBuffer;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
 import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
 
@@ -419,13 +420,23 @@ class ResourceUtilsTest {
     @Test
     void createPipedResource_aFailureOfTheFluxAfterTheReaderClosedIsNotRejected() throws Exception {
         List<Throwable> rejected = new CopyOnWriteArrayList<>();
-        // More than the pipe holds, so the writer is still writing it when the reader closes and the flux has failed
+        CountDownLatch failureDelivered = new CountDownLatch(1);
+        // More than the pipe holds, so the writer is still writing it when the flux has failed and the reader closes
         PooledDataBuffer buffer = pooledBuffer(40_000);
-        Flux<DataBuffer> flux = Flux.concat(Flux.just(buffer), Flux.error(new IllegalStateException("connection reset")));
+        Flux<DataBuffer> flux = Flux.concat(Flux.<DataBuffer>just(buffer), Flux.error(new IllegalStateException("connection reset")))
+            // In another thread, so the failure is delivered while the writer writes
+            .subscribeOn(Schedulers.boundedElastic())
+            // After the failure has reached the writer
+            .doFinally(signal -> {
+                if (signal == SignalType.ON_ERROR) {
+                    failureDelivered.countDown();
+                }
+            });
         ExecutorService executor = Executors.newCachedThreadPool();
 
         Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(executor::execute), rejected::add);
 
+        assertThat(failureDelivered.await(10, TimeUnit.SECONDS)).isTrue();
         try (InputStream inputStream = resource.getInputStream()) {
             assertThat(inputStream.read()).isNotNegative();
         }
