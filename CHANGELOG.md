@@ -3,6 +3,35 @@
 ## Neste versjon
 
 ### Feilrettingar
+- MOVE-5642: To svakheiter i `Pipe` og `ResourceUtils.createPipedResource` (`io`) som vart funne under MOVE-5641.
+  - Eit steg i `andThen` som returnerer utan å lese inndata til slutten, let ikkje lenger skrivaren før seg bli
+    ståande og vente. Inndata blir no alltid lukka når steget er ferdig, og skrivaren før feilar då når han skriv meir
+    enn pipa held. Før vart dei berre lukka når steget feila, og skrivaren kunne hengje for alltid, sidan tråden som
+    las sist, er ein trådpool-tråd som lever vidare. `andFinally` lukka allereie inndata når han var ferdig.
+  - Å stoppe tidleg utan feil er eit gyldig val for steg i både `andThen` og `andFinally`, ikkje ein feil, sidan t.d.
+    `ZipInputStream` ikkje les sentralkatalogen. Den feilen lukkinga gir hos skrivaren før, blir difor ikkje sendt til
+    `reject`, slik at `PromiseMaker` ikkje rullar tilbake. Det gjeld òg når steget lukkar inndata sjølv, men berre
+    feilen som kjem av at skrivaren skreiv etter lukkinga, kjent att på at skrivefeilen er blant årsakene (ikkje når
+    skrivaren vart avbroten medan han venta på plass). Andre feil
+    hos han blir framleis sende til `reject`, òg når dei kjem etterpå, så om ein seinare feil der blir sendt, kan avhenge
+    av om han kjem før neste skriving. Eit steg som må vite at det las alt, må lese til slutten.
+  - Når eit steg feilar eller ikkje kan startast, går feilen hans til `reject` som i MOVE-5641 (og blir kasta for
+    `andFinally` og når steget ikkje kan startast). Feilen lukkinga fører til hos skrivaren før, blir no ikkje sendt til
+    `reject` i det heile, i staden for berre å kome etter.
+  - Ein lesar av `outlet()` direkte, t.d. gjennom `PipeResource`, er ikkje eit steg. Lukkar han før slutten, blir
+    feilen det gir hos skrivaren, framleis sendt til `reject`. Kjeder som les `outlet()` i skrivaren til neste pipe i
+    staden for å bruke `andThen`, får difor ikkje det nye, òg når lesaren er ein `ZipInputStream`.
+    (`createPipedResource` har sin eigen regel frå MOVE-5641: at lesaren lukkar, er ikkje ein feil.)
+  - `createPipedResource` skriv no i pipa sin eigen tråd, ikkje i trådane fluxen sender i. Lesaren fekk før
+    «Write end dead» om tråden som sende ein bit, var borte før neste bit kom, sjølv om nedlastinga var heil. Det kan
+    skje med schedulerar som lagar ein ny tråd per oppgåve eller lèt trådar døy mellom bitar, ikkje med Netty sine
+    event-loopar. Ei full pipe blokkerer heller ikkje lenger tråden fluxen sender i. Bitar som ikkje vart skrivne, blir
+    frigjorde når fluxen blir kansellert. Ein bit blir bedd om om gongen, etter at den før er skriven, som før. Ein
+    synkron flux, som sender i skrivetråden medan han blir abonnert på eller bedd om meir, får det han sender skrive
+    med ein gong, så han kan vente på lesaren. Når lesaren lukkar, blir fluxen kansellert med ein gong, òg om han
+    ventar i skrivetråden.
+  - Ein feil frå fluxen går no til lesaren og `reject` som han er, òg når han er sjekka (t.d. `PrematureCloseException`),
+    ikkje pakka inn i `ReactiveException`.
 - MOVE-5641: Ein `Pipe` (`io`) der skrivetråden feilar, ser ikkje lenger ut som ein vanleg slutt på straumen for lesaren.
   Før vart innløpet lukka som om skrivaren var ferdig, og feilen gjekk berre til `reject`. Lesaren kunne difor lagre
   avkorta data, t.d. ein ASiC utan vedlegg ved broten nedlasting, og transaksjonen vart committa.

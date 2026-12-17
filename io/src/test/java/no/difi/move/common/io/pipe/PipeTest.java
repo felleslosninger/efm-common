@@ -3,11 +3,14 @@ package no.difi.move.common.io.pipe;
 import lombok.Lombok;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.util.List;
@@ -27,6 +30,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+// Reading a pipe can wait forever when something is wrong
+@Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class PipeTest {
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
@@ -249,25 +254,26 @@ class PipeTest {
         try (InputStream outlet = pipe.outlet()) {
             assertThatThrownBy(outlet::readAllBytes).isInstanceOf(IOException.class).hasCause(failure);
         }
-        // The first writer is not left waiting for a reader that is gone
+        // The first writer is not left waiting for a reader that is gone, and its failure, which closing its reader
+        // caused, is not rejected
         assertThat(firstDone.await(10, TimeUnit.SECONDS)).isTrue();
-        assertThat(rejected.getFirst()).isSameAs(failure);
+        awaitPipeThreads();
+        assertThat(rejected).containsExactly(failure);
     }
 
     @Test
     void andThenClosesItsInputWhenTheWriterCannotBeStarted() throws Exception {
-        CountDownLatch firstFailed = new CountDownLatch(1);
+        CountDownLatch firstDone = new CountDownLatch(1);
         AtomicReference<Executor> current = new AtomicReference<>(executor);
         Pipe first = Pipe.of(task -> current.get().execute(task), "first", inlet -> {
-            for (int i = 0; i < 100_000; i++) {
-                write(inlet, "more than the pipe holds ");
+            try {
+                for (int i = 0; i < 100_000; i++) {
+                    write(inlet, "more than the pipe holds ");
+                }
+            } finally {
+                firstDone.countDown();
             }
-        }, t -> {
-            rejected.add(t);
-            if (t instanceof UncheckedIOException) {
-                firstFailed.countDown();
-            }
-        });
+        }, reject);
         RejectedExecutionException full = new RejectedExecutionException("No thread available");
         current.set(task -> {
             throw full;
@@ -275,28 +281,30 @@ class PipeTest {
 
         assertThatThrownBy(() -> first.andThen("second", PipeTest::copy)).isSameAs(full);
         // The first writer is not left waiting for a reader that is never started
-        assertThat(firstFailed.await(10, TimeUnit.SECONDS)).isTrue();
-        // The failure to start went to reject before the failure that closing the input caused in the first writer
-        assertThat(rejected).hasSize(2);
-        assertThat(rejected.getFirst()).isSameAs(full);
-        assertThat(rejected.get(1)).isInstanceOf(UncheckedIOException.class);
+        assertThat(firstDone.await(10, TimeUnit.SECONDS)).isTrue();
+        awaitPipeThreads();
+        // The failure to start went to reject. The failure that closing the input caused in the first writer did not.
+        assertThat(rejected).containsExactly(full);
     }
 
     @Test
     void andThenClosesItsInputAlsoWhenRejectThrowsAnError() throws Exception {
-        CountDownLatch firstFailed = new CountDownLatch(1);
+        CountDownLatch firstDone = new CountDownLatch(1);
         AssertionError rejectFailed = new AssertionError("reject failed");
         AtomicReference<Executor> current = new AtomicReference<>(executor);
         Pipe first = Pipe.of(task -> current.get().execute(task), "first", inlet -> {
-            for (int i = 0; i < 100_000; i++) {
-                write(inlet, "more than the pipe holds ");
+            try {
+                for (int i = 0; i < 100_000; i++) {
+                    write(inlet, "more than the pipe holds ");
+                }
+            } finally {
+                firstDone.countDown();
             }
         }, t -> {
             if (t instanceof RejectedExecutionException) {
                 throw rejectFailed;
             }
             rejected.add(t);
-            firstFailed.countDown();
         });
         RejectedExecutionException full = new RejectedExecutionException("No thread available");
         current.set(task -> {
@@ -308,8 +316,160 @@ class PipeTest {
             .isSameAs(rejectFailed)
             .hasSuppressedException(full);
         // The first writer is not left waiting for a reader that is never started
-        assertThat(firstFailed.await(10, TimeUnit.SECONDS)).isTrue();
-        assertThat(rejected).singleElement().isInstanceOf(UncheckedIOException.class);
+        assertThat(firstDone.await(10, TimeUnit.SECONDS)).isTrue();
+        awaitPipeThreads();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void aStepThatReturnsBeforeTheEndDoesNotLeaveTheWriterBeforeItWaiting() throws Exception {
+        CountDownLatch firstDone = new CountDownLatch(1);
+        Pipe pipe = Pipe.of(executor, "first", inlet -> {
+            try {
+                // Far more than the pipe holds. The failure to write the rest is wrapped, as by most writers.
+                PipeOperations.copy(largeInput()).accept(inlet);
+            } finally {
+                firstDone.countDown();
+            }
+        }, reject).andThen("second", (input, output) -> write(output, readNBytes(input, 5)));
+
+        try (InputStream outlet = pipe.outlet()) {
+            assertThat(read(outlet)).isEqualTo("large");
+        }
+        assertThat(firstDone.await(10, TimeUnit.SECONDS)).isTrue();
+        // The step may stop reading: the failure that closing its input caused before it, is not rejected
+        awaitPipeThreads();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void aStepThatClosesItsInputBeforeTheEndDoesNotLeaveTheWriterBeforeItWaiting() throws Exception {
+        CountDownLatch firstDone = new CountDownLatch(1);
+        Pipe pipe = Pipe.of(executor, "first", inlet -> {
+            try {
+                PipeOperations.copy(largeInput()).accept(inlet);
+            } finally {
+                firstDone.countDown();
+            }
+        }, reject).andThen("second", (input, output) -> {
+            String text = readNBytes(input, 5);
+            close(input);
+            write(output, text);
+        });
+
+        try (InputStream outlet = pipe.outlet()) {
+            assertThat(read(outlet)).isEqualTo("large");
+        }
+        assertThat(firstDone.await(10, TimeUnit.SECONDS)).isTrue();
+        awaitPipeThreads();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void aFailureBeforeAStepThatReturnedBeforeTheEndIsRejectedWhenClosingDidNotCauseIt() throws Exception {
+        CountDownLatch secondDone = new CountDownLatch(1);
+        CountDownLatch failed = new CountDownLatch(1);
+        IllegalStateException failure = new IllegalStateException("download broken off");
+        Pipe pipe = Pipe.of(executor, "first", inlet -> {
+            write(inlet, "header and more");
+            // Fails by itself after the step stopped reading, not when writing to it
+            await(secondDone);
+            throw failure;
+        }, t -> {
+            rejected.add(t);
+            failed.countDown();
+        }).andThen("second", (input, output) -> {
+            try {
+                write(output, readNBytes(input, 6));
+            } finally {
+                secondDone.countDown();
+            }
+        });
+
+        try (InputStream outlet = pipe.outlet()) {
+            assertThat(read(outlet)).isEqualTo("header");
+        }
+        assertThat(failed.await(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).containsExactly(failure);
+    }
+
+    @Test
+    void aWriterInterruptedWhileTheStepBeforeItClosesIsRejected() throws Exception {
+        AtomicReference<Thread> firstThread = new AtomicReference<>();
+        Pipe pipe = Pipe.of(executor, "first", inlet -> {
+            firstThread.set(Thread.currentThread());
+            PipeOperations.copy(largeInput()).accept(inlet);
+        }, reject).andThen("second", (input, output) -> {
+            readNBytes(input, 5);
+            // Interrupts the first writer while it waits for space, and closes before it can go on: it waits for the
+            // pipe, which is held here. Closed only when it no longer waits, since a wait that is both interrupted and
+            // notified may return as if only notified.
+            while (true) {
+                synchronized (input) {
+                    Thread first = firstThread.get();
+                    if (first != null && first.getState() == Thread.State.TIMED_WAITING) {
+                        first.interrupt();
+                        while (first.getState() != Thread.State.BLOCKED) {
+                            Thread.onSpinWait();
+                        }
+                        close(input);
+                        return;
+                    }
+                }
+                Thread.onSpinWait();
+            }
+        });
+
+        try (InputStream outlet = pipe.outlet()) {
+            assertThat(read(outlet)).isEmpty();
+        }
+        awaitPipeThreads();
+        // Being interrupted is a failure of the writer's own, not caused by the step closing
+        assertThat(rejected).singleElement().satisfies(t -> assertThat(t).hasRootCauseInstanceOf(InterruptedIOException.class));
+    }
+
+    @Test
+    void aStepThatClosesItsInputAndThenFailsHasItsFailureRejected() throws Exception {
+        CountDownLatch firstDone = new CountDownLatch(1);
+        IllegalStateException failure = new IllegalStateException("not what was expected");
+        Pipe pipe = Pipe.of(executor, "first", inlet -> {
+            try {
+                PipeOperations.copy(largeInput()).accept(inlet);
+            } finally {
+                firstDone.countDown();
+            }
+        }, reject).andThen("second", (input, output) -> {
+            readNBytes(input, 5);
+            close(input);
+            throw failure;
+        });
+
+        try (InputStream outlet = pipe.outlet()) {
+            assertThatThrownBy(outlet::readAllBytes).isInstanceOf(IOException.class).hasCause(failure);
+        }
+        assertThat(firstDone.await(10, TimeUnit.SECONDS)).isTrue();
+        awaitPipeThreads();
+        assertThat(rejected).containsExactly(failure);
+    }
+
+    @Test
+    void andFinallyThatReturnsBeforeTheEndDoesNotLeaveTheWriterWaiting() throws Exception {
+        CountDownLatch writerDone = new CountDownLatch(1);
+        Pipe pipe = Pipe.of(executor, "test", inlet -> {
+            try {
+                PipeOperations.copy(largeInput()).accept(inlet);
+            } finally {
+                writerDone.countDown();
+            }
+        }, reject);
+        AtomicReference<String> read = new AtomicReference<>();
+
+        pipe.andFinally(outlet -> read.set(readNBytes(outlet, 5)));
+
+        assertThat(read).hasValue("large");
+        assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
+        awaitPipeThreads();
+        assertThat(rejected).isEmpty();
     }
 
     @Test
@@ -328,28 +488,47 @@ class PipeTest {
 
     @Test
     void andFinallyClosesTheOutletWhenTheReaderFails() throws Exception {
-        CountDownLatch writerFailed = new CountDownLatch(1);
+        CountDownLatch writerDone = new CountDownLatch(1);
         IllegalStateException failure = new IllegalStateException("reader failed");
         Pipe pipe = Pipe.of(executor, "test", inlet -> {
-            for (int i = 0; i < 100_000; i++) {
-                write(inlet, "more than the pipe holds ");
+            try {
+                for (int i = 0; i < 100_000; i++) {
+                    write(inlet, "more than the pipe holds ");
+                }
+            } finally {
+                writerDone.countDown();
             }
-        }, t -> {
-            rejected.add(t);
-            if (t instanceof UncheckedIOException) {
-                writerFailed.countDown();
-            }
-        });
+        }, reject);
 
         assertThatThrownBy(() -> pipe.andFinally(outlet -> {
             throw failure;
         })).isSameAs(failure);
         // The writer is not left waiting for a reader that is gone
-        assertThat(writerFailed.await(10, TimeUnit.SECONDS)).isTrue();
-        // The reader's failure went to reject before the failure that closing the outlet caused in the writer
-        assertThat(rejected).hasSize(2);
-        assertThat(rejected.getFirst()).isSameAs(failure);
-        assertThat(rejected.get(1)).isInstanceOf(UncheckedIOException.class);
+        assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
+        awaitPipeThreads();
+        // The reader's failure went to reject. The failure that closing the outlet caused in the writer did not.
+        assertThat(rejected).containsExactly(failure);
+    }
+
+    private static InputStream largeInput() {
+        // Far more than the pipe holds
+        return new ByteArrayInputStream("large input ".repeat(100_000).getBytes(UTF_8));
+    }
+
+    private static String readNBytes(InputStream input, int length) {
+        try {
+            return new String(input.readNBytes(length), UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void close(InputStream input) {
+        try {
+            input.close();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static void copy(InputStream input, OutputStream output) {
@@ -378,6 +557,14 @@ class PipeTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * Waits until the pipes are done, also with rejecting: a writer's own finally comes before that.
+     */
+    private void awaitPipeThreads() throws InterruptedException {
+        executor.shutdown();
+        assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
     }
 
     private static void await(CountDownLatch latch) {
