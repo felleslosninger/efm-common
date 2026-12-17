@@ -135,6 +135,22 @@ class CreateCMSEncryptedAsiceFailureTest {
     }
 
     @Test
+    void onlyTheFailureOfEncryptingIsRejectedWhenItFailsWhileReading() throws Exception {
+        Resource encrypted = target(executor::execute)
+            .createCmsEncryptedAsice(input(receiver.getX509Certificate(), large()), reject);
+
+        // Encrypting then fails writing, while it is reading the ASiC-E, and closes it
+        try (InputStream inputStream = encrypted.getInputStream()) {
+            assertThat(inputStream.read()).isNotNegative();
+        }
+
+        assertAllThreadsFinish();
+        // Not also the failure that closing the ASiC-E causes in its writer, which could else come first
+        assertThat(rejected).singleElement()
+            .satisfies(t -> assertThat(t).hasMessageStartingWith("Couldn't create Cryptographic Message Syntax"));
+    }
+
+    @Test
     void readingTheEncryptedAsiceFailsWithTheFailureOfADocument() throws Exception {
         IOException failure = new IOException("the document failed");
         Resource encrypted = target(executor::execute)

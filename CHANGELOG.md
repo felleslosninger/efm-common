@@ -11,7 +11,9 @@
   - Krypteringa er no eit steg i ASiC-pipa (`andThen` med `Reject`, `andFinally` med `WritableResource`), så `Pipe`
     lukkar ASiC-pipa når krypteringa er ferdig, feilar eller ikkje kan startast. Reglane frå MOVE-5641 og MOVE-5642
     gjeld då: den første feilen går til `reject` først, og feilen lukkinga gir hos ASiC-skrivaren, blir ikkje sendt.
-    Kan ikkje tråden som krypterer, startast, går feilen no til `reject` før han blir kasta.
+    Kan ikkje tråden som krypterer, startast, går feilen no til `reject` før han blir kasta. Feilar krypteringa medan
+    ho les ASiC-en, t.d. når utdata feilar, blir «Pipe closed» frå ASiC-skrivaren ikkje lenger sendt til `reject`. Før
+    kunne han kome før krypteringsfeilen og skjule han.
   - `CreateAsice.createAsicePipe` gir pipa ASiC-en blir skriven til, for den som vil lese ho som eit steg.
   - Den som les ressursen `createCmsEncryptedAsice(Input, Reject)` gir, er framleis ikkje eit steg, og må lese til
     slutten eller lukke han. Det same gjeld andre som sender ein `PipeResource` til `CreateCMSDocument.encrypt`.
