@@ -4,19 +4,23 @@ import no.difi.move.common.io.pipe.Pipe;
 import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.WritableResource;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
+import org.springframework.core.io.buffer.PooledDataBuffer;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +28,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,9 +39,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+// Reading a pipe can wait forever when something is wrong
+@Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class ResourceUtilsTest {
 
     @Test
@@ -273,7 +282,7 @@ class ResourceUtilsTest {
     void createPipedResource_closingTheStreamWhileAFluxInAnotherThreadWritesIsNotRejected() throws Exception {
         List<Throwable> rejected = new CopyOnWriteArrayList<>();
         CountDownLatch writerDone = new CountDownLatch(1);
-        // Far more than the pipe holds, emitted in a scheduler's thread, which cancelling interrupts while it writes
+        // Far more than the pipe holds, emitted in a scheduler's thread
         Flux<DataBuffer> flux = Flux.range(0, 1000)
             .<DataBuffer>map(i -> DefaultDataBufferFactory.sharedInstance.wrap(new byte[8192]))
             .publishOn(Schedulers.parallel());
@@ -292,6 +301,116 @@ class ResourceUtilsTest {
         }
         assertThat(writerDone.await(10, TimeUnit.SECONDS)).isTrue();
         assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_returnsWhatTheFluxEmitsInThreadsThatDieBetweenBuffers() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        Sinks.Many<DataBuffer> sink = Sinks.many().unicast().onBackpressureBuffer();
+        CountDownLatch requested = new CountDownLatch(1);
+        Flux<DataBuffer> flux = sink.asFlux().doOnRequest(n -> requested.countDown());
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(new SimpleAsyncTaskExecutor()), rejected::add);
+
+        // As some schedulers do: the thread that emits the first buffer is gone before the next is emitted
+        assertThat(requested.await(10, TimeUnit.SECONDS)).isTrue();
+        Thread first = Thread.ofPlatform().start(() -> sink.emitNext(buffer("first "), Sinks.EmitFailureHandler.FAIL_FAST));
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(new String(inputStream.readNBytes(6), StandardCharsets.UTF_8)).isEqualTo("first ");
+            first.join();
+            Thread reader = Thread.currentThread();
+            Thread.ofPlatform().start(() -> {
+                awaitWaiting(reader);
+                sink.emitNext(buffer("second"), Sinks.EmitFailureHandler.FAIL_FAST);
+                sink.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
+            });
+            assertThat(new String(inputStream.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo("second");
+        }
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void createPipedResource_readingFailsWithTheFailureOfTheFlux() throws IOException {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        // Checked, like the PrematureCloseException of Reactor Netty
+        IOException failure = new IOException("Connection prematurely closed DURING response");
+        Flux<DataBuffer> flux = Flux.concat(Flux.just(buffer("half")), Flux.error(failure));
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(new SimpleAsyncTaskExecutor()), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThatThrownBy(inputStream::readAllBytes).isInstanceOf(IOException.class).hasCause(failure);
+        }
+        assertThat(rejected).containsExactly(failure);
+    }
+
+    @Test
+    void createPipedResource_cancelsTheFluxAndReleasesItsBuffersWhenTheReaderClosesBeforeTheEnd() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        CountDownLatch cancelled = new CountDownLatch(1);
+        List<PooledDataBuffer> emitted = new CopyOnWriteArrayList<>();
+        // Each larger than half the pipe, so some are still waiting to be written when the reader closes. Then the flux
+        // emits nothing more, so only cancelling ends it.
+        Flux<DataBuffer> flux = Flux.concat(
+                Flux.range(0, 10).map(i -> pooledBuffer(20_000)).doOnNext(emitted::add),
+                Flux.<DataBuffer>never())
+            .subscribeOn(Schedulers.boundedElastic())
+            .doOnCancel(cancelled::countDown);
+        ExecutorService executor = Executors.newCachedThreadPool();
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(executor::execute), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThat(inputStream.read()).isNotNegative();
+        }
+        assertThat(cancelled.await(10, TimeUnit.SECONDS)).isTrue();
+        executor.shutdown();
+        assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        // The reader closing is not a failure
+        assertThat(rejected).isEmpty();
+        // Once each, the ones written and the ones left
+        assertThat(emitted).hasSizeGreaterThan(2);
+        // A buffer emitted while the writer stopped is released by the thread that emitted it, maybe a little later
+        emitted.forEach(buffer -> verify(buffer, timeout(5000)).release());
+        emitted.forEach(buffer -> verify(buffer).release());
+    }
+
+    @Test
+    void createPipedResource_releasesTheBuffersWhenTheFluxFails() throws Exception {
+        List<Throwable> rejected = new CopyOnWriteArrayList<>();
+        IllegalStateException failure = new IllegalStateException("connection reset");
+        List<PooledDataBuffer> emitted = List.of(pooledBuffer(100), pooledBuffer(100), pooledBuffer(100));
+        Flux<DataBuffer> flux = Flux.concat(Flux.fromIterable(emitted), Flux.error(failure));
+        ExecutorService executor = Executors.newCachedThreadPool();
+
+        Resource resource = ResourceUtils.createPipedResource(flux, new Plumber(executor::execute), rejected::add);
+
+        try (InputStream inputStream = resource.getInputStream()) {
+            assertThatThrownBy(inputStream::readAllBytes).isInstanceOf(IOException.class).hasCause(failure);
+        }
+        executor.shutdown();
+        assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(rejected).containsExactly(failure);
+        emitted.forEach(buffer -> verify(buffer).release());
+    }
+
+    /**
+     * A buffer that must be released, as from Netty.
+     */
+    private static PooledDataBuffer pooledBuffer(int size) {
+        PooledDataBuffer buffer = mock(PooledDataBuffer.class);
+        when(buffer.readableByteCount()).thenReturn(size);
+        when(buffer.read(any(byte[].class))).thenReturn(buffer);
+        when(buffer.isAllocated()).thenReturn(true);
+        return buffer;
+    }
+
+    private static void awaitWaiting(Thread thread) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (thread.getState() != Thread.State.TIMED_WAITING && thread.getState() != Thread.State.WAITING
+            && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
     }
 
     private static DataBuffer buffer(String text) {
