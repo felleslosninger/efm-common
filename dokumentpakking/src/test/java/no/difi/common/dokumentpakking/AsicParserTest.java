@@ -148,11 +148,14 @@ class AsicParserTest {
         RecordingListener listener = new RecordingListener();
 
         assertThatThrownBy(() -> new AsicParser(null))
-            .isInstanceOf(NullPointerException.class);
+            .isInstanceOf(NullPointerException.class)
+            .hasMessageContaining("ignerCertificateValidator");
         assertThatThrownBy(() -> asicParser.parse(asic, listener, null))
-            .isInstanceOf(NullPointerException.class);
+            .isInstanceOf(NullPointerException.class)
+            .hasMessageContaining("ignerCertificateValidator");
         assertThatThrownBy(() -> asicParser.parse(asic, AsicParserTest::toResource, null))
-            .isInstanceOf(NullPointerException.class);
+            .isInstanceOf(NullPointerException.class)
+            .hasMessageContaining("ignerCertificateValidator");
         assertThat(listener.filenames).isEmpty();
     }
 

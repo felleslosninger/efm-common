@@ -28,7 +28,7 @@ import java.util.stream.Collectors;
  * {@link IllegalStateException} when the signature entry in the container is read. That is normally at the end of the
  * container, after all files have been given to the listener or the resource factory, but the sender decides the order:
  * they may have received none, some or all files. Do not use the files before {@code parse} has returned, and clean up
- * what the listener or the resource factory created if it throws.
+ * what the listener or the resource factory created if {@code parse} throws.
  */
 public class AsicParser {
 
@@ -64,7 +64,7 @@ public class AsicParser {
     }
 
     /**
-     * The resource factory is called for each file before the signer is checked. If this throws, clean up the
+     * The resource factory is called for each file before the signer is checked. If {@code parse} throws, clean up the
      * resources it created, e.g. temporary files.
      *
      * @param signerCertificateValidator decides which signers are accepted, e.g. only the expected sender; not null
