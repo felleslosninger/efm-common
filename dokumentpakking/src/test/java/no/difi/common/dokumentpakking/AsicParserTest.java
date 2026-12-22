@@ -2,6 +2,7 @@ package no.difi.common.dokumentpakking;
 
 import no.difi.asic.SignatureMethod;
 import no.difi.asic.SignerCertificateValidator;
+import no.difi.commons.asic.jaxb.asic.AsicManifest;
 import no.difi.move.common.cert.KeystoreHelper;
 import no.difi.move.common.config.KeystoreProperties;
 import no.difi.move.common.dokumentpakking.AsicParser;
@@ -10,6 +11,7 @@ import no.difi.move.common.dokumentpakking.domain.Document;
 import no.difi.move.common.dokumentpakking.domain.Manifest;
 import no.difi.move.common.io.ResourceUtils;
 import no.difi.move.common.io.WritableByteArrayResource;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.core.io.ByteArrayResource;
@@ -76,10 +78,31 @@ class AsicParserTest {
     void rejectsOtherSignerWithListener(SignatureMethod signatureMethod) {
         Resource asic = createAsice(signatureMethod, keystoreA);
         SignerCertificateValidator onlyB = SignerCertificateValidator.acceptOnly(certB);
+        RecordingListener listener = new RecordingListener();
 
-        assertThatThrownBy(() -> asicParser.parse(asic, (filename, inputStream) -> toResource(inputStream), onlyB))
+        assertThatThrownBy(() -> asicParser.parse(asic, listener, onlyB))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("is not accepted");
+        // CreateAsice writes the signature last, so the files reach the listener before the signer is rejected.
+        assertThat(listener.filenames).containsExactly("manifest.xml", "test.txt");
+        assertThat(listener.manifestReceived).isFalse();
+    }
+
+    @ParameterizedTest
+    @EnumSource(SignatureMethod.class)
+    void existingCallsWithoutValidatorStillWork(SignatureMethod signatureMethod) {
+        Resource asic = createAsice(signatureMethod, keystoreA);
+        List<String> filenames = new ArrayList<>();
+
+        asicParser.parse(asic, (filename, inputStream) -> {
+            toResource(inputStream);
+            filenames.add(filename);
+        });
+
+        assertThat(filenames).containsExactly("manifest.xml", "test.txt");
+        assertDocuments(asicParser.parse(asic, AsicParserTest::toResource));
+        // A one-argument lambda must still resolve to the resource factory, so no parse(asic, validator) overload.
+        assertDocuments(asicParser.parse(asic, inputStream -> toResource(inputStream)));
     }
 
     @ParameterizedTest
@@ -112,6 +135,42 @@ class AsicParserTest {
         AsicParser onlyB = new AsicParser(SignerCertificateValidator.acceptOnly(certB));
 
         assertDocuments(onlyB.parse(asic, AsicParserTest::toResource, SignerCertificateValidator.ACCEPT_ALL));
+        AsicParser onlyA = new AsicParser(SignerCertificateValidator.acceptOnly(certA));
+        SignerCertificateValidator onlyBForCall = SignerCertificateValidator.acceptOnly(certB);
+        assertThatThrownBy(() -> onlyA.parse(asic, AsicParserTest::toResource, onlyBForCall))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("is not accepted");
+    }
+
+    @Test
+    void rejectsNullValidator() {
+        Resource asic = createAsice(SignatureMethod.XAdES, keystoreA);
+        RecordingListener listener = new RecordingListener();
+
+        assertThatThrownBy(() -> new AsicParser(null))
+            .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> asicParser.parse(asic, listener, null))
+            .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> asicParser.parse(asic, AsicParserTest::toResource, null))
+            .isInstanceOf(NullPointerException.class);
+        assertThat(listener.filenames).isEmpty();
+    }
+
+    private static class RecordingListener implements AsicParser.Listener {
+
+        private final List<String> filenames = new ArrayList<>();
+        private boolean manifestReceived;
+
+        @Override
+        public void onFile(String filename, InputStream inputStream) {
+            toResource(inputStream);
+            filenames.add(filename);
+        }
+
+        @Override
+        public void onManifest(AsicManifest asicManifest) {
+            manifestReceived = true;
+        }
     }
 
     private static Resource createAsice(SignatureMethod signatureMethod, KeystoreHelper signer) {
